@@ -1,0 +1,74 @@
+/**
+ * RHV STORE INVENTORY — Google Apps Script automation
+ * Paste into Extensions ▸ Apps Script in the Google Sheet, save, then reload the sheet.
+ * Handles the things formulas cannot: duplicate prevention, timestamps, user tracking, audit log.
+ * No VBA — this runs natively in Google Sheets.
+ */
+
+var TXN_SHEETS = ['SRV Receipts', 'SIV Issues'];
+
+function onEdit(e) {
+  if (!e || !e.range) return;
+  var sh = e.range.getSheet();
+  var name = sh.getName();
+  var row = e.range.getRow();
+  var col = e.range.getColumn();
+
+  // ---- Duplicate item-code guard on Stock Register (col A) ----
+  if (name === 'Stock Register' && col === 1 && row >= 6) {
+    var code = e.range.getValue();
+    if (code) {
+      var codes = sh.getRange('A6:A' + sh.getLastRow()).getValues().flat();
+      var count = codes.filter(function(c){ return c === code; }).length;
+      if (count > 1) {
+        SpreadsheetApp.getUi().alert('Duplicate item code: ' + code + '. Item codes must be unique.');
+        e.range.setValue('');
+      }
+    }
+  }
+
+  // ---- Transaction sheets: auto timestamp + user + audit log ----
+  if (TXN_SHEETS.indexOf(name) !== -1 && row >= 6) {
+    // when a row gets an item code, stamp date (if blank) and log user
+    var codeCol = (name === 'SRV Receipts') ? 3 : 3; // item code is col C on both
+    var dateCol = 1;
+    var rowVals = sh.getRange(row, 1, 1, sh.getLastColumn()).getValues()[0];
+    var hasCode = rowVals[codeCol - 1];
+    if (hasCode) {
+      if (!sh.getRange(row, dateCol).getValue()) {
+        sh.getRange(row, dateCol).setValue(new Date());
+      }
+      logAudit(name, row, hasCode);
+    }
+  }
+}
+
+function logAudit(sheetName, row, code) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var log = ss.getSheetByName('Audit Log');
+  if (!log) {
+    log = ss.insertSheet('Audit Log');
+    log.appendRow(['Timestamp', 'User', 'Sheet', 'Row', 'Item Code', 'Action']);
+    log.setFrozenRows(1);
+  }
+  var user = Session.getActiveUser().getEmail() || 'unknown';
+  log.appendRow([new Date(), user, sheetName, row, code, 'entry/edit']);
+}
+
+/** Prevent duplicate transaction reference (run on SRV invoice col F). */
+function checkDuplicateInvoice() {
+  var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('SRV Receipts');
+  var vals = sh.getRange('F6:F' + sh.getLastRow()).getValues().flat().filter(String);
+  var seen = {}, dups = [];
+  vals.forEach(function(v){ if (seen[v]) dups.push(v); else seen[v] = true; });
+  if (dups.length) SpreadsheetApp.getUi().alert('Duplicate invoice/waybill numbers: ' + dups.join(', '));
+  else SpreadsheetApp.getUi().alert('No duplicate invoice numbers found.');
+}
+
+/** Optional menu. */
+function onOpen() {
+  SpreadsheetApp.getUi()
+    .createMenu('RHV Store')
+    .addItem('Check duplicate invoices', 'checkDuplicateInvoice')
+    .addToMenu();
+}
